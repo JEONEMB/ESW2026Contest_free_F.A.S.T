@@ -1,0 +1,227 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fast.backend.transport.mapper.TransportTaskMapper">
+    <resultMap id="result" type="com.fast.backend.transport.domain.TransportTask">
+        <id property="id" column="id"/>
+        <result property="taskCode" column="task_code"/>
+        <result property="cargoId" column="cargo_id"/>
+        <result property="measurementSessionId" column="measurement_session_id"/>
+        <result property="measurementId" column="measurement_id"/>
+        <result property="vehicleId" column="vehicle_id"/>
+        <result property="destinationSlotCode" column="destination_slot_code"/>
+        <result property="destinationX" column="destination_x"/>
+        <result property="destinationY" column="destination_y"/>
+        <result property="destinationHeading" column="destination_heading"/>
+        <result property="forkHeight" column="fork_height"/>
+        <result property="status" column="status"/>
+        <result property="assignedAt" column="assigned_at"/>
+        <result property="startedAt" column="started_at"/>
+        <result property="measurementRequestedAt" column="measurement_requested_at"/>
+        <result property="completedAt" column="completed_at"/>
+        <result property="failedAt" column="failed_at"/>
+        <result property="failureCode" column="failure_code"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+    <sql id="columns">
+        id, task_code, cargo_id, measurement_session_id, measurement_id, vehicle_id, destination_slot_code,
+        destination_x, destination_y, destination_heading, fork_height, status,
+        assigned_at, started_at, measurement_requested_at,
+        completed_at, failed_at, failure_code, created_at
+    </sql>
+    <sql id="activeStatuses">('ASSIGNED','MOVING_TO_PICKUP','MEASURING','PICKING_UP','TRANSPORTING','PLACING')</sql>
+
+    <insert id="insert" parameterType="com.fast.backend.transport.domain.TransportTask"
+            useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO transport_task
+            (task_code, cargo_id, measurement_session_id, measurement_id, vehicle_id, destination_slot_code,
+             destination_x, destination_y, destination_heading, fork_height, status,
+             assigned_at, started_at, measurement_requested_at,
+             completed_at, failed_at, failure_code, created_at)
+        VALUES
+            (#{taskCode}, #{cargoId}, #{measurementSessionId}, #{measurementId}, #{vehicleId}, #{destinationSlotCode},
+             #{destinationX}, #{destinationY}, #{destinationHeading}, #{forkHeight}, #{status},
+             #{assignedAt}, #{startedAt}, #{measurementRequestedAt},
+             #{completedAt}, #{failedAt}, #{failureCode}, #{createdAt})
+    </insert>
+    <select id="findById" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task WHERE id=#{id}
+    </select>
+    <select id="findByTaskCode" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task WHERE task_code=#{taskCode}
+    </select>
+    <select id="findOldestPending" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE status='PENDING' AND vehicle_id IS NULL
+        ORDER BY created_at ASC, id ASC
+        LIMIT 1
+    </select>
+    <select id="findAll" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        <where>
+            <if test="status != null">AND status=#{status}</if>
+            <if test="vehicleId != null">AND vehicle_id=#{vehicleId}</if>
+            <if test="cargoId != null">AND cargo_id=#{cargoId}</if>
+        </where>
+        ORDER BY created_at DESC, id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="countAll" resultType="long">
+        SELECT COUNT(*) FROM transport_task
+        <where>
+            <if test="status != null">AND status=#{status}</if>
+            <if test="vehicleId != null">AND vehicle_id=#{vehicleId}</if>
+            <if test="cargoId != null">AND cargo_id=#{cargoId}</if>
+        </where>
+    </select>
+    <select id="findActiveTasksWithVehicle" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE vehicle_id IS NOT NULL AND status IN <include refid="activeStatuses"/>
+        ORDER BY vehicle_id, id DESC
+    </select>
+    <!-- 최근 실패 작업. 차량당 1건만 쓰지만 GROUP BY 대신 정렬 + 상위 N 으로 단순하게 둔다
+         (관제 화면은 "가장 최근 실패"만 필요하고, 호출부가 차량별 첫 행만 취한다). -->
+    <select id="findLatestFailedTasksWithVehicle" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE vehicle_id IS NOT NULL AND status='FAILED'
+        ORDER BY failed_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+    <update id="updateAssignment">
+        UPDATE transport_task SET vehicle_id=#{vehicleId}, status='ASSIGNED', assigned_at=#{assignedAt}
+        WHERE task_code=#{taskCode} AND status='PENDING' AND vehicle_id IS NULL
+    </update>
+    <update id="updateStatus">
+        UPDATE transport_task SET status=#{status},
+        <if test="startedAt != null">started_at=#{startedAt},</if>
+        <if test="completedAt != null">completed_at=#{completedAt},</if>
+        <if test="failedAt != null">failed_at=#{failedAt},</if>
+        task_code=task_code
+        WHERE task_code=#{taskCode}
+    </update>
+    <update id="updateStatusIfCurrent">
+        UPDATE transport_task SET status=#{targetStatus},
+        <if test="startedAt != null">started_at=#{startedAt},</if>
+        <if test="failedAt != null">failed_at=#{failedAt},</if>
+        task_code=task_code
+        WHERE id=#{id} AND status=#{expectedStatus}
+    </update>
+    <!-- 실패 원인 코드를 남기는 유일한 실패 전이. 조건부 UPDATE 라 이미 상태가 바뀐 작업은 건드리지 않는다. -->
+    <update id="failWithCode">
+        UPDATE transport_task
+        SET status='FAILED', failed_at=#{failedAt}, failure_code=#{failureCode}
+        WHERE id=#{id} AND status=#{expectedStatus}
+    </update>
+    <update id="completeMeasurement">
+        UPDATE transport_task
+        SET measurement_id=#{measurementId},
+            destination_slot_code=#{destinationSlotCode},
+            destination_x=#{destinationX},
+            destination_y=#{destinationY},
+            destination_heading=#{destinationHeading},
+            fork_height=#{forkHeight},
+            status='PICKING_UP'
+        WHERE id=#{id} AND status='MEASURING' AND measurement_id IS NULL
+    </update>
+    <update id="startMeasurement">
+        UPDATE transport_task
+        SET measurement_session_id=#{sessionId}
+        WHERE id=#{id}
+          AND status='MEASURING'
+          AND measurement_requested_at IS NOT NULL
+          AND measurement_session_id IS NULL
+    </update>
+    <update id="markMeasurementRequested">
+        UPDATE transport_task
+        SET measurement_requested_at=#{measurementRequestedAt}
+        WHERE id=#{id}
+          AND status='MEASURING'
+          AND measurement_requested_at IS NULL
+          AND measurement_session_id IS NULL
+          AND started_at IS NOT NULL
+          AND started_at &gt; #{waitExpiredBefore}
+    </update>
+    <select id="findOldestMeasurementAwaitingRequest" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE status='MEASURING'
+          AND measurement_requested_at IS NULL
+          AND measurement_session_id IS NULL
+        ORDER BY started_at, id
+        LIMIT 1
+        FOR UPDATE
+    </select>
+    <select id="findExpiredMeasurementRequests" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE status='MEASURING'
+          AND measurement_requested_at IS NOT NULL
+          AND measurement_session_id IS NULL
+          AND measurement_requested_at &lt;= #{expiredBefore}
+        ORDER BY measurement_requested_at, id
+    </select>
+    <select id="findExpiredMeasurementLaneWaits" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE status='MEASURING'
+          AND measurement_requested_at IS NULL
+          AND measurement_session_id IS NULL
+          AND started_at IS NOT NULL
+          AND started_at &lt;= #{expiredBefore}
+        ORDER BY started_at, id
+    </select>
+    <select id="findExpiredMovesAwaitingResult" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE status='MOVING_TO_PICKUP'
+          AND measurement_requested_at IS NULL
+          AND started_at IS NOT NULL
+          AND started_at &lt;= #{expiredBefore}
+        ORDER BY started_at, id
+    </select>
+    <update id="failMoveIfAwaitingResult">
+        UPDATE transport_task
+        SET status='FAILED', failed_at=#{failedAt}, failure_code=#{failureCode}
+        WHERE id=#{id}
+          AND status='MOVING_TO_PICKUP'
+          AND measurement_requested_at IS NULL
+          AND started_at IS NOT NULL
+          AND started_at &lt;= #{expiredBefore}
+    </update>
+    <update id="failMeasurementLaneWaitIfExpired">
+        UPDATE transport_task
+        SET status='FAILED', failed_at=#{failedAt}
+        WHERE id=#{id}
+          AND status='MEASURING'
+          AND measurement_requested_at IS NULL
+          AND measurement_session_id IS NULL
+          AND started_at IS NOT NULL
+          AND started_at &lt;= #{expiredBefore}
+    </update>
+    <select id="findPendingMeasurementByCargoId" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE cargo_id=#{cargoId}
+          AND status='MEASURING'
+          AND measurement_requested_at IS NOT NULL
+          AND measurement_session_id IS NULL
+        ORDER BY id DESC
+        LIMIT 1
+        FOR UPDATE
+    </select>
+    <select id="findByMeasurementSessionId" resultMap="result">
+        SELECT <include refid="columns"/> FROM transport_task
+        WHERE measurement_session_id=#{sessionId}
+    </select>
+    <select id="lockMeasurementLane" resultType="int">
+        SELECT singleton_id FROM station_state WHERE singleton_id=1 FOR UPDATE
+    </select>
+    <select id="existsMeasurementLaneBusy" resultType="boolean">
+        SELECT COUNT(*) &gt; 0 FROM transport_task
+        WHERE status IN ('MOVING_TO_PICKUP','MEASURING')
+    </select>
+    <select id="existsActiveTaskByVehicleId" resultType="boolean">
+        SELECT COUNT(*) > 0 FROM transport_task WHERE vehicle_id=#{vehicleId} AND status IN <include refid="activeStatuses"/>
+    </select>
+    <select id="existsOpenTaskByCargoId" resultType="boolean">
+        SELECT COUNT(*) > 0 FROM transport_task
+        WHERE cargo_id=#{cargoId} AND status NOT IN ('COMPLETED','FAILED','CANCELLED')
+    </select>
+    <select id="existsActiveTaskBySlotCode" resultType="boolean">
+        SELECT COUNT(*) > 0 FROM transport_task
+        WHERE destination_slot_code=#{slotCode} AND status IN <include refid="activeStatuses"/>
+    </select>
+</mapper>

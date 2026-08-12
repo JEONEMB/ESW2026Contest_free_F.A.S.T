@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fast.backend.vehicle.mapper.VehicleCurrentStatusMapper">
+
+    <resultMap id="result" type="com.fast.backend.vehicle.domain.VehicleCurrentStatus">
+        <id property="vehicleId" column="vehicle_id"/>
+        <result property="status" column="status"/>
+        <result property="positionX" column="position_x"/>
+        <result property="positionY" column="position_y"/>
+        <result property="positionFrame" column="position_frame"/>
+        <result property="heading" column="heading"/>
+        <result property="speed" column="speed"/>
+        <result property="hasCargo" column="has_cargo"/>
+        <result property="cargoId" column="cargo_id"/>
+        <result property="messageAt" column="message_at"/>
+        <result property="receivedAt" column="received_at"/>
+    </resultMap>
+
+    <sql id="columns">
+        vehicle_id, status, position_x, position_y, position_frame, heading, speed,
+        has_cargo, cargo_id, message_at, received_at
+    </sql>
+
+    <select id="findByVehicleId" resultMap="result">
+        SELECT <include refid="columns"/> FROM vehicle_current_status WHERE vehicle_id = #{vehicleId}
+    </select>
+
+    <select id="findAllByVehicleIds" resultMap="result">
+        SELECT <include refid="columns"/> FROM vehicle_current_status
+        WHERE vehicle_id IN
+        <foreach collection="list" item="vehicleId" open="(" separator="," close=")">
+            #{vehicleId}
+        </foreach>
+    </select>
+
+    <select id="findFirstAvailableIdleVehicleId" resultType="string">
+        SELECT v.vehicle_id
+        FROM vehicle v
+        JOIN vehicle_current_status s ON s.vehicle_id = v.vehicle_id
+        WHERE v.active = TRUE
+          AND s.status = 'IDLE'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM transport_task t
+              WHERE t.vehicle_id = v.vehicle_id
+                AND t.status IN (
+                    'ASSIGNED', 'MOVING_TO_PICKUP', 'MEASURING', 'PICKING_UP',
+                    'TRANSPORTING', 'PLACING'
+                )
+          )
+        ORDER BY v.vehicle_id ASC
+        LIMIT 1
+    </select>
+
+    <!-- Status messages never change position/message_at. Cargo fields are authoritative only when
+         hasCargo is present; old senders omit it and therefore preserve the previous values. -->
+    <insert id="upsert" parameterType="com.fast.backend.vehicle.domain.VehicleCurrentStatus">
+        INSERT INTO vehicle_current_status (vehicle_id, status, has_cargo, cargo_id, received_at)
+        VALUES (#{vehicleId}, #{status}, #{hasCargo}, #{cargoId}, #{receivedAt})
+        ON DUPLICATE KEY UPDATE
+            status = VALUES(status),
+            cargo_id = CASE
+                WHEN VALUES(has_cargo) IS NULL THEN cargo_id
+                ELSE VALUES(cargo_id)
+            END,
+            has_cargo = COALESCE(VALUES(has_cargo), has_cargo),
+            received_at = VALUES(received_at)
+    </insert>
+
+    <insert id="updateLocationIfNewer">
+        INSERT INTO vehicle_current_status
+            (vehicle_id, status, position_x, position_y, position_frame,
+             heading, speed, message_at, received_at)
+        VALUES
+            (#{vehicleId}, 'UNKNOWN', #{positionX}, #{positionY}, #{positionFrame},
+             #{heading}, #{speed}, #{messageAt}, #{receivedAt})
+        ON DUPLICATE KEY UPDATE
+            position_x = CASE WHEN message_at IS NULL OR message_at &lt; VALUES(message_at)
+                THEN VALUES(position_x) ELSE position_x END,
+            position_y = CASE WHEN message_at IS NULL OR message_at &lt; VALUES(message_at)
+                THEN VALUES(position_y) ELSE position_y END,
+            position_frame = CASE WHEN message_at IS NULL OR message_at &lt; VALUES(message_at)
+                THEN VALUES(position_frame) ELSE position_frame END,
+            heading = CASE WHEN message_at IS NULL OR message_at &lt; VALUES(message_at)
+                THEN VALUES(heading) ELSE heading END,
+            speed = CASE WHEN message_at IS NULL OR message_at &lt; VALUES(message_at)
+                THEN VALUES(speed) ELSE speed END,
+            received_at = CASE WHEN message_at IS NULL OR message_at &lt; VALUES(message_at)
+                THEN VALUES(received_at) ELSE received_at END,
+            message_at = CASE WHEN message_at IS NULL OR message_at &lt; VALUES(message_at)
+                THEN VALUES(message_at) ELSE message_at END
+    </insert>
+
+    <select id="countByStatusForActiveVehicles" resultType="com.fast.backend.vehicle.mapper.VehicleStatusCountRow">
+        SELECT COALESCE(s.status, 'UNKNOWN') AS status, COUNT(*) AS count
+        FROM vehicle v
+        LEFT JOIN vehicle_current_status s ON v.vehicle_id = s.vehicle_id
+        WHERE v.active = true
+        GROUP BY COALESCE(s.status, 'UNKNOWN')
+    </select>
+</mapper>

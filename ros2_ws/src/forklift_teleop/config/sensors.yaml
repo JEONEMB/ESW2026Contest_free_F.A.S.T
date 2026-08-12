@@ -1,0 +1,128 @@
+sensor_bridge:
+  ros__parameters:
+    # Native USB CDC of the ESP32-S3. Confirm with `ls /dev/ttyACM*`.
+    serial_port: /dev/ttyACM0
+    baud_rate: 115200
+    # 바이트 수집은 전용 스레드가 하고, 이 주기는 큐를 비워 발행하는 속도다.
+    # 100Hz(IMU) + 15Hz x2(ToF) 를 여유 있게 넘긴다.
+    read_rate_hz: 200.0
+    status_log_period_sec: 10.0
+
+    imu_topic: /imu/data
+    imu_frame_id: imu_link
+    # Set to -1 if a counter-clockwise turn reports a negative rate (REP-103).
+    gyro_z_sign: 1
+    # Measured standstill noise, rad/s. Never 0: that makes the EKF discard the
+    # laser odometry entirely. Re-measure with the motors powered once the IMU
+    # is bolted to the vehicle; a bench figure is optimistically small.
+    # 2026-08-06 실측, 정지 60초 x 4400여 표본. 라이다를 켠 채로 잰 값이다.
+    #
+    #   라이다 꺼짐  0.000722 rad/s  (0.041 deg/s)  = 센서 잡음뿐
+    #   라이다 켜짐  0.010934 rad/s  (0.626 deg/s)  <- 이 값
+    #
+    # 15배 차이다. 라이다는 차체 최고점에서 도는 모터라 진동이 IMU 까지 그대로
+    # 온다. 그래서 이 값은 반드시 **운용 구성 그대로** 재야 한다 — 꺼놓고 잰
+    # 값을 넣으면 EKF 가 IMU 를 실제보다 15배 정확한 센서로 믿는다.
+    #
+    # 구동 모터까지 도는 주행 중에는 더 커질 수 있다. 헤딩이 떨리면 주행
+    # 상태로 다시 재서 키운다. 0 으로 두는 것은 어느 경우에도 안 된다.
+    yaw_rate_stddev: 0.010934
+
+    # --- 구동 바퀴 엔코더 (JGA25-370, D1/D0 -> GPIO43/44) ---
+    encoder_enabled: true
+    encoder_topic: /wheel/twist
+    encoder_frame_id: base_link
+    # 지면에 하중이 걸린 상태에서 잰 값이다. 공칭 지름이 아니라 실제로 구르는
+    # 지름이라 그대로 쓴다 — 무부하로 다시 재서 "고치면" 주행 거리가 짧게 나온다.
+    wheel_diameter_m: 0.060
+    # 2026-08-06 실측: 손으로 10바퀴 x 2회 -> 499.5 / 498.8 counts/rev.
+    # 13 PPR x 4체배 x 감속비 1:9.6 = 499.2 와 0.01% 차이라 이론값을 쓴다
+    # (손으로 돌린 오차 0.14% 가 그보다 크다). 데이터시트에서 가져오면 안 되는
+    # 값이다 — 같은 이름으로 감속비가 여러 가지고, 틀려도 티가 안 난 채 모든
+    # 거리가 같은 비율로 어긋난다. tools/encoder_scale_check.py 로 잰다.
+    encoder_counts_per_wheel_rev: 499.2
+    # 50 Hz 에서 카운트 양자화만으로 속도가 18.9 mm/s 씩 끊기므로 (균등 오차
+    # 표준편차 5.5 mm/s), 나머지는 타이어 슬립과 유효 반경 오차 몫이다.
+    # 실주행으로 검증한 뒤 조이는 것이 맞다.
+    encoder_velocity_stddev: 0.05
+
+    tof_enabled: true
+    tof_topics: ["/tof/left/points", "/tof/right/points"]
+    tof_frame_ids: ["tof_left_link", "tof_right_link"]
+    # Square FoV spread over the 8x8 grid. Verify against the datasheet:
+    # a wrong value rotates every bearing.
+    tof_fov_deg: 45.0
+    # Which way the zone grid runs. A mirrored column or row order is a
+    # reflection, not a rotation, so the static transform cannot fix it.
+    # Confirm with an object at a known bearing before trusting the cloud.
+    tof_azimuth_sign: -1
+    tof_elevation_sign: -1
+    # true when the board is turned 90 deg about its optical axis. The square
+    # FoV covers the same space either way, but the grid axes swap roles, and
+    # that is a transpose the signs above cannot express.
+    tof_transpose_zones: false
+    # Status 9 is a half-confidence return; keep it out of the costmap unless
+    # coverage proves too sparse.
+    tof_accept_low_confidence: false
+    tof_min_range_m: 0.02
+    tof_max_range_m: 3.5
+    # 실측 장착 높이 [좌, 우] (m). 센서를 수평으로 달았으므로 센서 프레임의 z가
+    # 곧 지면 대비 높이차라, 이 값만 있으면 TF 조회 없이 바닥 반사를 가려낸다.
+    # 실측 2026-08-05: 바닥에서 광학창까지 70 mm (좌우 동일).
+    # base_link 기준 z 는 0.040 인데 축 중심이 바닥보다 30 mm 위이기 때문이다.
+    # 여기 값은 **바닥 기준**이어야 한다 — 지면 필터가 실제 바닥과 비교한다.
+    #
+    # ⚠️ **같은 높이를 두 방법으로 쟀고 값이 다르다** (2026-08-06 확인).
+    #
+    #     자로 잰 값(08-05)          70.0 mm   ← 지금 쓰는 값
+    #     바닥 행 적합(08-06)        71.5 mm   ← sensor_usb.launch.py 주석
+    #
+    # 1.5mm(2%) 차이다. `tof_ground_margin_m`(20mm) 안에 묻히므로 **지금 지면 필터
+    # 거동에는 영향이 없어 그대로 둔다.** 다만 두 숫자가 다른 파일에 각각 남아 있으면
+    # 나중에 어느 쪽이 맞는지 모르게 되므로 여기 적어둔다.
+    #
+    # 정할 때 기준: 적합값(71.5)은 **피치와 같이 풀린 값**이라 피치 오차가 높이로
+    # 흡수됐을 수 있다. 자로 잰 값이 더 직접적이다. 지면 필터를 조이려면(margin 을
+    # 10mm 이하로) 그때 다시 재서 하나로 맞출 것.
+    tof_mount_height_m: [0.070, 0.070]
+    tof_ground_margin_m: 0.02
+    # 아래로 기울어진 각도(도). 브래킷을 조절할 수 없어 실측값을 여기에 싣는다.
+    # 절차 D 의 바닥 행 적합으로 구한다. 0 이 아니면 launch 의 static TF 에도
+    # 같은 각을 라디안으로 넣어야 한다.
+    tof_pitch_deg: [3.0, -1.1]
+    # 고도 부호를 바닥으로 판정할 때만 false 로 내린다 (tof_geometry_check.py
+    # --check-floor). 평소에는 true.
+    tof_ground_filter: true
+
+    # 존이 한 번 더 나타나야 믿는다. 직물 바닥이 스치는 각도에서 약하게
+    # 산란해 고정되지 않은 자리에 단발 반사를 뿌린다 — 자리가 일정하지 않아
+    # 마스킹으로는 못 잡고, 이 소스는 clearing: False 라 costmap 에 한 번
+    # 찍히면 ToF 가 지우지 못한다. 대가는 한 프레임(67 ms) 지연이고
+    # 주행 속도에서 2 cm 다. hits 를 1 로 두면 꺼진다.
+    tof_persistence_frames: 3
+    tof_persistence_hits: 2
+    tof_persistence_tolerance_m: 0.05
+
+    # 아무것도 안 보이는 존을 "빈 공간"으로 발행해 costmap 이 그 방향을 지우게
+    # 한다. raytrace clearing 은 **반사가 돌아온 방향만** 지우는데, 격자 대부분은
+    # 대부분의 시간 아무것도 안 돌려주므로 한 번 찍힌 표시가 영영 남았다.
+    # 치운 상자가 계속 남아 있던 것이 그 때문이다.
+    #
+    # 값은 costmap 의 obstacle_max_range(2.0)와 raytrace_max_range(2.5) **사이**
+    # 여야 한다. 그래야 지나가는 칸은 지우면서 끝점은 장애물로 안 찍는다.
+    # 0 으로 두면 기능이 꺼진다.
+    #
+    # ⚠️ 이게 안전한 이유는 ToF 가 **자기 costmap 레이어**를 쓰기 때문이다.
+    #    "안 보인다" 가 지울 수 있는 것은 ToF 가 찍은 표시뿐이고, 높이가 달라
+    #    ToF 가 애초에 못 보는 LiDAR 표시에는 닿지 않는다. ToF 가 못 보는
+    #    검은 물체는 ToF 가 찍은 적도 없으므로 잘못 지울 것이 없다.
+    tof_clear_range_m: 2.2
+    # 연속 이만큼 비어 있어야 지운다. 마킹의 tof_persistence_hits 와 대칭이다.
+    tof_clear_persistence_frames: 3
+    # "측정했는데 아무것도 없다" 를 뜻하는 상태값. 실측상 1 m 벽을 볼 때 빈
+    # 구역이 status 0 으로 온다(64존 중 19개).
+    tof_empty_statuses: [0, 255]
+    # 포크·섀시를 항상 보는 존. 거리가 아니라 인덱스로 버린다.
+    # tools/tof_mask_learn.py 로 학습해서 채운다.
+    tof_masked_zones_left: []
+    tof_masked_zones_right: []
