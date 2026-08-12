@@ -295,13 +295,3 @@ mvn test
 
 - `System.out.println()`을 사용하지 않고 SLF4J `Logger`를 직접 사용합니다(Lombok `@Slf4j` 미사용).
 - 민감 정보(비밀번호, 토큰, 인증키 등)는 로그에 출력하지 않습니다.
-
-## 이번 단계에서 구현하지 않은 것
-
-- ROS2 Node 실제 구현, Isaac Sim 연동
-- MySQL 연결, MyBatis Mapper, Entity/DB 테이블 (지게차 상태/위치는 현재 DB 저장 없이 로그만 남긴다)
-- WebSocket/STOMP 연결, React 화면 연동
-- 차량 등록, 작업 배정, 이동·정지·비상정지 실제 제어, 충돌 방지, 다중 차량 관제, AI 추론/화물 적재 위치 추천
-
-이 기능들은 `forklift`, `task`, `alert` 패키지 위치에 이후 단계에서 추가될 예정입니다. MQTT Broker 연결/구독/발행은
-S15P11A304-89 단계에서 구현이 완료되었다(위 "MQTT 연동" 절 참고).
