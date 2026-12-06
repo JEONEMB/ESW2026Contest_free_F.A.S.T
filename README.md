@@ -12,6 +12,8 @@
 
 **SSAFY 15기 공통 프로젝트 (2026.07.20–08.10, 6인 팀)**
 
+**우수상 수상**
+
 수작업으로 하던 화물 계측과 운반을 하나의 흐름으로 연결하는 것이 목표였습니다. 팀은 임베디드, ROS 2, 하드웨어, AI 비전, 웹 관제 및 백엔드, 디지털 트윈을 나눠 맡았습니다.
 
 [팀 개발본 `develop`](https://github.com/bjs0306b/fast-autonomous-forklift/tree/develop)
@@ -54,6 +56,21 @@ flowchart TD
 | **RTMDet, OpenCV, TensorRT** | 측정 스테이션에서 화물과 파렛트를 검출합니다. Jetson에서는 TensorRT FP16 추론으로 포크 정렬에 필요한 파렛트 구멍을 검출합니다. |
 | **Spring Boot, MySQL, Mosquitto, Next.js** | 작업 배정과 상태 저장, MQTT 차량 연동, 웹 관제를 구현했습니다. |
 | **Isaac Sim** | 가상 창고에서 주행과 다중 차량 시나리오를 검증합니다. |
+
+## ESP32-S3에서 FreeRTOS를 사용한 이유
+
+- **UART 수신과 모터 제어 분리** — 통신 태스크는 UART 프레임을 읽고 CRC와 값 범위를 검사합니다. 유효한 주행 명령은 큐에 넘기고, 모터 태스크가 DC 모터와 조향 서보를 갱신합니다. UART 입력 처리와 모터 출력 갱신을 별도 태스크에서 맡겨, 통신 코드가 주행 모터를 직접 제어하는 경로를 줄였습니다. [통신 태스크](firmware/esp32/motor_controller/main/task_comm.c) / [모터 태스크](firmware/esp32/motor_controller/main/task_motor.c)
+- **주행 명령에는 길이 1의 큐** — 운전자가 방향을 바꾸거나 정지 명령을 보냈을 때 이전 입력을 순서대로 재생할 필요가 없어서 `xQueueOverwrite()`로 최신 주행 명령만 보관했습니다. 모터 태스크는 새 명령이 500 ms 동안 들어오지 않으면 워치독으로 구동을 정지합니다. [큐 및 워치독 구현](firmware/esp32/motor_controller/main/task_motor.c) / [타임아웃 설정](firmware/esp32/motor_controller/main/config.h)
+- **포크의 펄스 생성과 동작 완료를 분리** — 포크 스텝모터의 STEP 펄스는 하드웨어 타이머(GPTimer)로 생성하고, 별도 FreeRTOS 태스크에서 가감속과 이동 상태를 처리합니다. UART의 `ACK`는 명령 접수를 알리고, 포크의 이동 완료는 `DONE`으로 따로 보고합니다. [스텝모터 구현](firmware/esp32/motor_controller/main/stepper_motor.c) / [UART 프로토콜](firmware/esp32/motor_controller/README.md)
+
+## 트러블슈팅
+
+### 큰 조향 명령에서 UART 브리지가 종료된 문제
+
+1. **증상** — 실차 랩 주행 3회에서 서보가 꺾이지 않았고 휠 엔코더 값은 0이었습니다. 다른 ROS 2 노드는 계속 동작했습니다.
+2. **확인한 근거와 원인** — `teleop.yaml`의 조향 운전 범위만 ±58°로 넓힌 상태였습니다. 첫 큰 조향 명령이 `protocol.py`의 UART 허용 범위를 넘자 `encode_command()`가 타이머 콜백 안에서 `ValueError`를 발생시켜 브리지가 종료됐습니다. [브리지 코드의 장애 기록](ros2_ws/src/forklift_teleop/forklift_teleop/uart_teleop_bridge.py)
+3. **조치** — 튜닝에 사용하는 운전 범위와 펌웨어 및 UART 프레임의 허용 범위를 구분했습니다. 브리지가 시작할 때 두 범위를 비교해, 설정이 허용 범위를 벗어나면 주행 전에 오류를 알리도록 했습니다. [펌웨어의 UART 명령 규격](firmware/esp32/motor_controller/README.md#uart-명령)
+4. **재검증** — 프로토콜 단위 테스트에서 허용 범위의 양 끝값은 인코딩되고, 범위 밖 값은 거부되는지 확인했습니다. [경곗값 테스트](ros2_ws/src/forklift_teleop/test/test_protocol.py)
 
 ## 검증과 결과
 
